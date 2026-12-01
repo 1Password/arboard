@@ -152,6 +152,18 @@ impl Clipboard {
 		})
 	}
 
+	fn has_pasteboard_type(&self, predicate: impl Fn(&str) -> bool) -> bool {
+		if let Some(items) = unsafe { self.pasteboard.pasteboardItems() } {
+			return items
+				.iter()
+				.any(|item| unsafe { item.types() }.iter().any(|ty| predicate(&ty.to_string())));
+		}
+
+		unsafe { self.pasteboard.types() }
+			.map(|types| types.iter().any(|ty| predicate(&ty.to_string())))
+			.unwrap_or(false)
+	}
+
 	// fn get_binary_contents(&mut self) -> Result<Option<ClipboardContent>, Box<dyn std::error::Error>> {
 	// 	let string_class: Id<NSObject> = {
 	// 		let cls: Id<Class> = unsafe { Id::from_ptr(class("NSString")) };
@@ -203,6 +215,35 @@ impl Clipboard {
 	// }
 }
 
+#[cfg(any(feature = "image-data", test))]
+fn is_image_pasteboard_type(pasteboard_type: &str) -> bool {
+	let ty = pasteboard_type.to_ascii_lowercase();
+	matches!(
+		ty.as_str(),
+		"public.tiff"
+			| "public.png"
+			| "public.jpeg"
+			| "public.jpg"
+			| "public.heic"
+			| "public.heif"
+			| "public.webp"
+			| "com.compuserve.gif"
+			| "com.microsoft.bmp"
+			| "com.apple.pict"
+			| "next tiff v4.0 pasteboard type"
+			| "apple pict pasteboard type"
+	) || ty == "public.image"
+		|| ty.starts_with("public.image.")
+		|| ty.starts_with("image/")
+}
+
+fn is_file_url_pasteboard_type(pasteboard_type: &str) -> bool {
+	matches!(
+		pasteboard_type.to_ascii_lowercase().as_str(),
+		"public.file-url" | "nsfilenamespboardtype"
+	)
+}
+
 pub(crate) struct Get<'clipboard> {
 	clipboard: &'clipboard Clipboard,
 }
@@ -228,6 +269,13 @@ impl<'clipboard> Get<'clipboard> {
 		// XXX: There does not appear to be an alternative for obtaining images without the need for
 		// autorelease behavior.
 		let image = autoreleasepool(|_| {
+			// Check pasteboard type metadata before requesting TIFF data so non-image
+			// contents do not trigger AppKit/ImageIO conversions (which can SIGBUS on
+			// malformed pasteboard items).
+			if !self.clipboard.has_pasteboard_type(is_image_pasteboard_type) {
+				return Err(Error::ContentNotAvailable);
+			}
+
 			let image_data = unsafe { self.clipboard.pasteboard.dataForType(NSPasteboardTypeTIFF) }
 				.ok_or(Error::ContentNotAvailable)?;
 
@@ -250,6 +298,12 @@ impl<'clipboard> Get<'clipboard> {
 
 	pub(crate) fn file_list(self) -> Result<Vec<PathBuf>, Error> {
 		autoreleasepool(|_| {
+			// Check pasteboard type metadata first so non-file pasteboards do not invoke
+			// AppKit URL class reading, which can inspect copied files on macOS 15+.
+			if !self.clipboard.has_pasteboard_type(is_file_url_pasteboard_type) {
+				return Err(Error::ContentNotAvailable);
+			}
+
 			let class_array = NSArray::from_slice(&[NSURL::class()]);
 			let options = NSDictionary::from_slices(
 				&[unsafe { NSPasteboardURLReadingFileURLsOnlyKey }],
@@ -434,5 +488,55 @@ impl SetExtApple for crate::Set<'_> {
 	fn exclude_from_history(mut self) -> Self {
 		self.platform.exclude_from_history = true;
 		self
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn classifies_image_pasteboard_types() {
+		for ty in [
+			"public.tiff",
+			"public.png",
+			"public.jpeg",
+			"public.jpg",
+			"public.heic",
+			"public.heif",
+			"public.webp",
+			"com.compuserve.gif",
+			"com.microsoft.bmp",
+			"public.image",
+			"public.image.raw",
+			"image/png",
+			"IMAGE/PNG",
+			"PUBLIC.TIFF",
+			"NeXT TIFF v4.0 pasteboard type",
+		] {
+			assert!(is_image_pasteboard_type(ty), "expected image type: {ty}");
+		}
+
+		for ty in [
+			"public.utf8-plain-text",
+			"public.html",
+			"public.rtf",
+			"public.file-url",
+			"public.url",
+			"application/pdf",
+		] {
+			assert!(!is_image_pasteboard_type(ty), "expected non-image type: {ty}");
+		}
+	}
+
+	#[test]
+	fn classifies_file_url_pasteboard_types() {
+		assert!(is_file_url_pasteboard_type("public.file-url"));
+		assert!(is_file_url_pasteboard_type("PUBLIC.FILE-URL"));
+		assert!(is_file_url_pasteboard_type("NSFilenamesPboardType"));
+
+		assert!(!is_file_url_pasteboard_type("public.url"));
+		assert!(!is_file_url_pasteboard_type("public.utf8-plain-text"));
+		assert!(!is_file_url_pasteboard_type("public.png"));
 	}
 }
