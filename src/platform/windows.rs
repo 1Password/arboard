@@ -759,6 +759,12 @@ impl<'clipboard> Set<'clipboard> {
 			return Err(Error::ConversionFailure);
 		}
 
+		if let Err(e) = clipboard_win::raw::empty() {
+			return Err(Error::unknown(format!(
+				"Failed to empty the clipboard. Got error code: {e}"
+			)));
+		};
+
 		// Add space for the final null character
 		data_len += std::mem::size_of::<u16>();
 

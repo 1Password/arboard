@@ -382,8 +382,15 @@ mod tests {
 				PathBuf::from(this_dir).join("Cargo.toml"),
 			];
 
+			#[cfg(windows)]
+			ctx.set_text("old text").unwrap();
+
 			ctx.set().file_list(paths).unwrap();
 			assert_eq!(ctx.get().file_list().unwrap().as_slice(), paths);
+
+			// Setting a file list should replace the text that was on the clipboard before.
+			#[cfg(windows)]
+			assert!(matches!(ctx.get_text(), Err(Error::ContentNotAvailable)));
 		}
 		#[cfg(feature = "image-data")]
 		{
