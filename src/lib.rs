@@ -457,6 +457,23 @@ mod tests {
 
 			assert_eq!(TEXT1, &ctx.get().clipboard(LinuxClipboardKind::Clipboard).text().unwrap());
 
+			// Other applications may request the text under any target we advertise in
+			// `TARGETS`. Applications running under Wayland request the MIME names through
+			// XWayland, so they must be served too, not only `UTF8_STRING`.
+			if !cfg!(feature = "wayland-data-control")
+				|| std::env::var_os("WAYLAND_DISPLAY").is_none()
+			{
+				for target in
+					["UTF8_STRING", "text/plain;charset=utf-8", "text/plain;charset=UTF-8"]
+				{
+					assert_eq!(
+						x11_convert_clipboard(target).as_deref(),
+						Some(TEXT1.as_bytes()),
+						"the clipboard text was not served as `{target}`"
+					);
+				}
+			}
+
 			assert_eq!(TEXT2, &ctx.get().clipboard(LinuxClipboardKind::Primary).text().unwrap());
 
 			// The secondary clipboard is not available under wayland
@@ -487,6 +504,67 @@ mod tests {
 
 			setter.join().unwrap();
 		}
+	}
+
+	/// Requests the `CLIPBOARD` selection as `target` from another X11 client, the way
+	/// another application would, and returns the bytes it received.
+	#[cfg(all(
+		unix,
+		not(any(target_os = "macos", target_os = "android", target_os = "emscripten")),
+	))]
+	fn x11_convert_clipboard(target: &str) -> Option<Vec<u8>> {
+		use std::time::Instant;
+		use x11rb::{
+			connection::Connection,
+			protocol::{
+				xproto::{AtomEnum, ConnectionExt, CreateWindowAux, WindowClass},
+				Event,
+			},
+			COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE,
+		};
+
+		let (conn, screen) = x11rb::connect(None).unwrap();
+		let root = conn.setup().roots[screen].root;
+		let window = conn.generate_id().unwrap();
+		conn.create_window(
+			COPY_DEPTH_FROM_PARENT,
+			window,
+			root,
+			0,
+			0,
+			1,
+			1,
+			0,
+			WindowClass::INPUT_ONLY,
+			COPY_FROM_PARENT,
+			&CreateWindowAux::new(),
+		)
+		.unwrap();
+		let atom =
+			|name: &str| conn.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
+		let (clipboard, target_atom, property) =
+			(atom("CLIPBOARD"), atom(target), atom("ARBOARD_TEST_TARGET"));
+
+		conn.convert_selection(window, clipboard, target_atom, property, CURRENT_TIME).unwrap();
+		conn.flush().unwrap();
+
+		let deadline = Instant::now() + Duration::from_secs(2);
+		while Instant::now() < deadline {
+			match conn.poll_for_event().unwrap() {
+				Some(Event::SelectionNotify(event)) if event.property == NONE => return None,
+				Some(Event::SelectionNotify(_)) => {
+					let reply = conn
+						.get_property(true, window, property, AtomEnum::ANY, 0, u32::MAX / 4)
+						.unwrap()
+						.reply()
+						.unwrap();
+					return Some(reply.value);
+				}
+				Some(_) => {}
+				None => thread::sleep(Duration::from_millis(5)),
+			}
+		}
+		panic!("no answer to the request for `{target}`");
 	}
 
 	// The cross-platform abstraction should allow any number of clipboards
