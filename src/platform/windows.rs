@@ -174,11 +174,36 @@ mod image_data {
 	// transparency bytes in the alpha channel.
 	//
 	// Apparently, it's our job as the consumer to do the right thing. This method fiddles
-	// with the header a bit in these cases, then `image` handles the rest.
-	fn maybe_tweak_header(dibv5: &mut [u8]) {
+	// with the header in these cases and returns a pixel offset when required.
+	fn prepare_dibv5(dibv5: &mut [u8]) -> Result<Option<u32>, Error> {
 		assert!(dibv5.len() >= size_of::<BITMAPV5HEADER>());
 		let src = dibv5.as_mut_ptr().cast::<BITMAPV5HEADER>();
 		let mut header = unsafe { std::ptr::read_unaligned(src) };
+
+		if header.bV5Size == size_of::<BITMAPV5HEADER>() as u32
+			&& header.bV5BitCount == 32
+			&& header.bV5Compression == BI_BITFIELDS
+			&& header.bV5ClrUsed == 0
+			&& header.bV5ProfileData == 0
+			&& header.bV5ProfileSize == 0
+		{
+			// A V5 header already contains the masks. Some writers repeat the RGB
+			// masks before the pixels (image-rs/image#2552), others don't (#234).
+			let data = &dibv5[size_of::<BITMAPV5HEADER>()..];
+			let width = usize::try_from(header.bV5Width).map_err(|_| Error::ConversionFailure)?;
+			let height = header.bV5Height.unsigned_abs() as usize;
+			let pixels = width
+				.checked_mul(height)
+				.and_then(|n| n.checked_mul(4))
+				.ok_or(Error::ConversionFailure)?;
+			let spare = data.len().checked_sub(pixels).ok_or(Error::ConversionFailure)?;
+
+			// Allocation padding alone doesn't imply extra masks. Prefer repeated
+			// masks in the ambiguous case where padded pixels begin with them.
+			let masks = &dibv5[40..52];
+			let repeated = spare >= masks.len() && data.starts_with(masks);
+			return Ok(Some(header.bV5Size + if repeated { 12 } else { 0 }));
+		}
 
 		if header.bV5BitCount == 32
 			&& header.bV5Compression == BI_RGB
@@ -193,6 +218,7 @@ mod image_data {
 
 			unsafe { std::ptr::write_unaligned(src, header) };
 		}
+		Ok(None)
 	}
 
 	pub(super) fn read_cf_dibv5(dibv5: &mut [u8]) -> Result<ImageData<'static>, Error> {
@@ -203,10 +229,26 @@ mod image_data {
 		if dibv5.len() < header_size {
 			return Err(Error::unknown("When reading the DIBV5 data, it contained fewer bytes than the BITMAPV5HEADER size. This is invalid."));
 		}
-		maybe_tweak_header(dibv5);
-
-		let decoder = BmpDecoder::new_without_file_header(std::io::Cursor::new(&*dibv5))
-			.map_err(|_| Error::ConversionFailure)?;
+		let mut bmp = Vec::new();
+		let decoder = if let Some(offset) = prepare_dibv5(dibv5)? {
+			// Supply the actual pixel offset instead of relying on the image
+			// crate's version-dependent interpretation of headerless bitmaps.
+			const FILE_HEADER: u32 = 14;
+			let size = u32::try_from(dibv5.len())
+				.ok()
+				.and_then(|len| len.checked_add(FILE_HEADER))
+				.ok_or(Error::ConversionFailure)?;
+			bmp.try_reserve_exact(size as usize).map_err(|_| Error::ConversionFailure)?;
+			bmp.extend_from_slice(b"BM");
+			bmp.extend_from_slice(&size.to_le_bytes());
+			bmp.extend_from_slice(&[0; 4]);
+			bmp.extend_from_slice(&(FILE_HEADER + offset).to_le_bytes());
+			bmp.extend_from_slice(dibv5);
+			BmpDecoder::new(io::Cursor::new(bmp.as_slice()))
+		} else {
+			BmpDecoder::new_without_file_header(io::Cursor::new(&*dibv5))
+		}
+		.map_err(|_| Error::ConversionFailure)?;
 		let (width, height) = decoder.dimensions();
 		let bytes = DynamicImage::from_decoder(decoder)
 			.map_err(|_| Error::ConversionFailure)?
@@ -368,6 +410,68 @@ mod image_data {
 		let _converted = unsafe { rgba_to_win(&mut data) };
 		let _converted = unsafe { win_to_rgba(&mut data) };
 		assert_eq!(data, DATA);
+	}
+
+	#[cfg(test)]
+	fn bitfields_dibv5(height: i32) -> Vec<u8> {
+		let mut dib = vec![0; 124];
+		for (i, value) in [
+			(0, 124u32),
+			(4, 2),
+			(8, height as u32),
+			(12, 1 | (32 << 16)),
+			(16, BI_BITFIELDS),
+			(20, 16),
+			(40, 0xff0000),
+			(44, 0xff00),
+			(48, 0xff),
+			(52, 0xff000000),
+		] {
+			dib[i..i + 4].copy_from_slice(&value.to_le_bytes());
+		}
+		dib
+	}
+
+	#[test]
+	fn bitfields_embedded_and_repeated_masks() {
+		let top = [3, 2, 1, 255, 6, 5, 4, 128];
+		let bottom = [9, 8, 7, 64, 12, 11, 10, 255];
+		for height in [2, -2] {
+			let header = bitfields_dibv5(height);
+			let rows = if height > 0 { [bottom, top] } else { [top, bottom] };
+			for repeated in [false, true] {
+				for padding in [0, 16] {
+					let mut dib = header.clone();
+					if repeated {
+						dib.extend_from_slice(&header[40..52]);
+					}
+					dib.extend_from_slice(&rows.concat());
+					dib.resize(dib.len() + padding, 0);
+					let image = read_cf_dibv5(&mut dib).unwrap();
+					assert_eq!((image.width, image.height), (2, 2));
+					assert_eq!(
+						image.bytes.as_ref(),
+						&[1, 2, 3, 255, 4, 5, 6, 128, 7, 8, 9, 64, 10, 11, 12, 255]
+					);
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn bitfields_first_pixels_can_match_masks() {
+		let mut dib = bitfields_dibv5(-2);
+		dib.extend_from_within(40..52);
+		dib.extend_from_slice(&[1, 2, 3, 255]);
+		let image = read_cf_dibv5(&mut dib).unwrap();
+		assert_eq!(image.bytes.as_ref(), &[255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 3, 2, 1, 255]);
+	}
+
+	#[test]
+	fn bitfields_incomplete_pixels() {
+		let mut dib = bitfields_dibv5(2);
+		dib.resize(124 + 15, 0);
+		assert!(matches!(read_cf_dibv5(&mut dib), Err(Error::ConversionFailure)));
 	}
 
 	#[test]
