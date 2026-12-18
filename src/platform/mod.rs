@@ -1,8 +1,27 @@
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))))]
+#[cfg(all(
+	unix,
+	not(any(
+		target_os = "macos",
+		target_os = "ios",
+		target_os = "tvos",
+		target_os = "watchos",
+		target_os = "visionos",
+		target_os = "android",
+		target_os = "emscripten"
+	))
+))]
 mod linux;
 #[cfg(all(
 	unix,
-	not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+	not(any(
+		target_os = "macos",
+		target_os = "ios",
+		target_os = "tvos",
+		target_os = "watchos",
+		target_os = "visionos",
+		target_os = "android",
+		target_os = "emscripten"
+	))
 ))]
 pub use linux::*;
 
@@ -15,3 +34,13 @@ pub use windows::*;
 mod osx;
 #[cfg(target_os = "macos")]
 pub use osx::*;
+
+#[cfg(any(target_os = "ios", target_os = "tvos", target_os = "watchos", target_os = "visionos"))]
+mod unsupported;
+#[cfg(any(
+	target_os = "ios",
+	target_os = "tvos",
+	target_os = "watchos",
+	target_os = "visionos"
+))]
+pub(crate) use unsupported::*;
