@@ -55,6 +55,11 @@ fn image_from_pixels(
 		drop(unsafe { Box::from_raw(slice.as_ptr()) })
 	}
 
+	// CoreGraphics crashes on an empty buffer instead of returning an error.
+	if pixels.is_empty() || width == 0 || height == 0 {
+		return Err(Error::ConversionFailure);
+	}
+
 	let provider = {
 		let pixels = pixels.into_boxed_slice();
 		let len = pixels.len();
@@ -434,5 +439,18 @@ impl SetExtApple for crate::Set<'_> {
 	fn exclude_from_history(mut self) -> Self {
 		self.platform.exclude_from_history = true;
 		self
+	}
+}
+
+#[cfg(all(test, feature = "image-data"))]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn empty_image_is_an_error() {
+		for (width, height) in [(0, 0), (10, 10)] {
+			let result = image_from_pixels(Vec::new(), width, height);
+			assert!(matches!(result, Err(Error::ConversionFailure)), "{width}x{height}");
+		}
 	}
 }
