@@ -15,7 +15,7 @@ jobs:
         with:
           egress-policy: audit
 
-      - uses: step-security/setup-rust-toolchain@f547b7511b1e8f8d1cda8ef9f27bc365e7761fee # v2.0.0
+      - uses: step-security/setup-rust-toolchain@9ab11efb6ae1f52fef1e662b6b7caf9fc7280bd7 # v2.0.1
         with:
           toolchain: stable
           components: rustfmt
@@ -38,7 +38,7 @@ jobs:
         with:
           egress-policy: audit
 
-      - uses: step-security/setup-rust-toolchain@f547b7511b1e8f8d1cda8ef9f27bc365e7761fee # v2.0.0
+      - uses: step-security/setup-rust-toolchain@9ab11efb6ae1f52fef1e662b6b7caf9fc7280bd7 # v2.0.1
         with:
           toolchain: ${{ matrix.rust_version }}
           components: clippy
@@ -82,7 +82,7 @@ jobs:
         with:
           egress-policy: audit
 
-      - uses: step-security/setup-rust-toolchain@f547b7511b1e8f8d1cda8ef9f27bc365e7761fee # v2.0.0
+      - uses: step-security/setup-rust-toolchain@9ab11efb6ae1f52fef1e662b6b7caf9fc7280bd7 # v2.0.1
         with:
           toolchain: stable
       - name: Checkout
@@ -111,7 +111,7 @@ jobs:
         with:
           egress-policy: audit
 
-      - uses: step-security/setup-rust-toolchain@f547b7511b1e8f8d1cda8ef9f27bc365e7761fee # v2.0.0
+      - uses: step-security/setup-rust-toolchain@9ab11efb6ae1f52fef1e662b6b7caf9fc7280bd7 # v2.0.1
         with:
           toolchain: nightly-2023-10-08
           components: miri
