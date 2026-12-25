@@ -600,12 +600,14 @@ impl Inner {
 		Ok(false)
 	}
 
-	fn handle_selection_request(&self, event: SelectionRequestEvent) -> Result<()> {
+	/// Returns whether the clipboard's contents were sent to the requestor, as opposed to only
+	/// metadata about them (the list of targets, the history exclusion hint) or a refusal.
+	fn handle_selection_request(&self, event: SelectionRequestEvent) -> Result<bool> {
 		let selection = match self.kind_of(event.selection) {
 			Some(kind) => kind,
 			None => {
 				warn!("Received a selection request to a selection other than the CLIPBOARD, PRIMARY or SECONDARY. This is unexpected.");
-				return Ok(());
+				return Ok(false);
 			}
 		};
 
@@ -716,7 +718,11 @@ impl Inner {
 			)
 			.map_err(into_unknown)?;
 
-		self.server.conn.flush().map_err(into_unknown)
+		self.server.conn.flush().map_err(into_unknown)?;
+
+		Ok(success
+			&& event.target != self.atoms.TARGETS
+			&& event.target != self.atoms.X_KDE_PASSWORDMANAGERHINT)
 	}
 
 	fn ask_clipboard_manager_to_request_our_data(&self) -> Result<()> {
@@ -890,12 +896,19 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
 					context.atom_name_dbg(event.target),
 				);
 				// Someone is requesting the clipboard content from us.
-				if let Err(e) = context.handle_selection_request(event) {
-					error!("Failed to handle selection request: {e}");
-					continue;
-				}
+				let contents_served = match context.handle_selection_request(event) {
+					Ok(contents_served) => contents_served,
+					Err(e) => {
+						error!("Failed to handle selection request: {e}");
+						continue;
+					}
+				};
 
-				if let Some(selection) = context.kind_of(event.selection) {
+				// Applications often ask for the list of targets first and for the contents later,
+				// so only the latter may end `wait_once`.
+				if let Some(selection) =
+					context.kind_of(event.selection).filter(|_| contents_served)
+				{
 					let selection = context.selection_of(selection);
 
 					// It is important that this mutex is locked at the time of calling
