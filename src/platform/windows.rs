@@ -573,19 +573,58 @@ impl Clipboard {
 // 3. Due to how the clipboard works on Windows, we need to open it for every operation
 // and keep it open until its finished. This approach allows RAII to still be applicable.
 
+fn is_clipboard_sensitive(_open_clipboard: &OpenClipboard<'_>) -> bool {
+	// Presence-only exclusion formats (Microsoft docs & KeePass/password-manager standard).
+	for name in ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"] {
+		if let Some(fmt) = clipboard_win::register_format(name) {
+			if clipboard_win::is_format_avail(fmt.get()) {
+				return true;
+			}
+		}
+	}
+
+	// DWORD boolean formats: `0` explicitly disables history or cloud sync.
+	for name in ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"] {
+		if let Some(fmt) = clipboard_win::register_format(name) {
+			if clipboard_win::is_format_avail(fmt.get()) {
+				let mut buf = Vec::new();
+				if clipboard_win::raw::get_vec(fmt.get(), &mut buf).is_ok() && buf.len() >= 4 {
+					let val = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]);
+					if val == 0 {
+						return true;
+					}
+				}
+			}
+		}
+	}
+
+	false
+}
+
 pub(crate) struct Get<'clipboard> {
 	clipboard: Result<OpenClipboard<'clipboard>, Error>,
+	pub(crate) exclude_sensitive: bool,
 }
 
 impl<'clipboard> Get<'clipboard> {
 	pub(crate) fn new(clipboard: &'clipboard mut Clipboard) -> Self {
-		Self { clipboard: clipboard.open() }
+		Self { clipboard: clipboard.open(), exclude_sensitive: false }
+	}
+
+	#[allow(clippy::wrong_self_convention)]
+	pub(crate) fn is_sensitive(self) -> Result<bool, Error> {
+		let open_clipboard = self.clipboard?;
+		Ok(is_clipboard_sensitive(&open_clipboard))
 	}
 
 	pub(crate) fn text(self) -> Result<String, Error> {
 		const FORMAT: u32 = clipboard_win::formats::CF_UNICODETEXT;
 
-		let _clipboard_assertion = self.clipboard?;
+		let open_clipboard = self.clipboard?;
+
+		if self.exclude_sensitive && is_clipboard_sensitive(&open_clipboard) {
+			return Err(Error::ContentNotAvailable);
+		}
 
 		// XXX: ToC/ToU race conditions are not possible because we are the sole owners of the clipboard currently.
 		if !clipboard_win::is_format_avail(FORMAT) {
@@ -609,7 +648,11 @@ impl<'clipboard> Get<'clipboard> {
 	}
 
 	pub(crate) fn html(self) -> Result<String, Error> {
-		let _clipboard_assertion = self.clipboard?;
+		let open_clipboard = self.clipboard?;
+
+		if self.exclude_sensitive && is_clipboard_sensitive(&open_clipboard) {
+			return Err(Error::ContentNotAvailable);
+		}
 
 		let format = clipboard_win::register_format("HTML Format")
 			.ok_or_else(|| Error::unknown("unable to register HTML format"))?;
@@ -623,7 +666,12 @@ impl<'clipboard> Get<'clipboard> {
 
 	#[cfg(feature = "image-data")]
 	pub(crate) fn image(self) -> Result<ImageData<'static>, Error> {
-		let _clipboard_assertion = self.clipboard?;
+		let open_clipboard = self.clipboard?;
+
+		if self.exclude_sensitive && is_clipboard_sensitive(&open_clipboard) {
+			return Err(Error::ContentNotAvailable);
+		}
+
 		let mut data = Vec::new();
 
 		let png_format: Option<u32> = clipboard_win::register_format("PNG").map(From::from);
@@ -644,7 +692,11 @@ impl<'clipboard> Get<'clipboard> {
 	}
 
 	pub(crate) fn file_list(self) -> Result<Vec<PathBuf>, Error> {
-		let _clipboard_assertion = self.clipboard?;
+		let open_clipboard = self.clipboard?;
+
+		if self.exclude_sensitive && is_clipboard_sensitive(&open_clipboard) {
+			return Err(Error::ContentNotAvailable);
+		}
 
 		let mut file_list = Vec::new();
 		clipboard_win::raw::get_file_list_path(&mut file_list)
