@@ -301,6 +301,42 @@ impl Inner {
 		Ok(())
 	}
 
+	fn is_sensitive(&self, selection: LinuxClipboardKind) -> Result<bool> {
+		if self.is_owner(selection)? {
+			let data = self.selection_of(selection).data.read();
+			if let Some(data_list) = &*data {
+				if let Some(hint) =
+					data_list.iter().find(|d| d.format == self.atoms.X_KDE_PASSWORDMANAGERHINT)
+				{
+					return Ok(hint.bytes.is_empty() || hint.bytes == KDE_EXCLUSION_HINT);
+				}
+			}
+			return Ok(false);
+		}
+
+		let reader = XContext::new()?;
+		let targets_bytes = match self.read_single(&reader, selection, self.atoms.TARGETS) {
+			Ok(bytes) => bytes,
+			Err(Error::ContentNotAvailable) => return Ok(false),
+			Err(e) => return Err(e),
+		};
+
+		let has_hint = targets_bytes.chunks_exact(4).any(|chunk| {
+			u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+				== self.atoms.X_KDE_PASSWORDMANAGERHINT
+		});
+		if !has_hint {
+			return Ok(false);
+		}
+
+		// Read ONLY the small exclusion hint atom (not text/image/html payload).
+		match self.read_single(&reader, selection, self.atoms.X_KDE_PASSWORDMANAGERHINT) {
+			Ok(bytes) => Ok(bytes.is_empty() || bytes == KDE_EXCLUSION_HINT),
+			Err(Error::ContentNotAvailable) => Ok(false),
+			Err(_) => Ok(true),
+		}
+	}
+
 	/// `formats` must be a slice of atoms, where each atom represents a target format.
 	/// The first format from `formats`, which the clipboard owner supports will be the
 	/// format of the return value.
@@ -517,10 +553,22 @@ impl Inner {
 			log::warn!("Received a SelectionNotify while already expecting INCR segments.");
 			return Ok(ReadSelNotifyResult::EventNotRecognized);
 		}
+		// For TARGETS queries, ICCCM specifies that the returned property has type `ATOM`
+		// rather than `TARGETS`.
+		let expected_prop_type =
+			if target_format == self.atoms.TARGETS { self.atoms.ATOM } else { target_format };
+
 		// request the selection
 		let mut reply = reader
 			.conn
-			.get_property(true, event.requestor, event.property, event.target, 0, u32::MAX / 4)
+			.get_property(
+				true,
+				event.requestor,
+				event.property,
+				expected_prop_type,
+				0,
+				u32::MAX / 4,
+			)
 			.map_err(into_unknown)?
 			.reply()
 			.map_err(into_unknown)?;
@@ -528,7 +576,7 @@ impl Inner {
 		// trace!("Property.type: {:?}", self.atom_name(reply.type_));
 
 		// we found something
-		if reply.type_ == target_format {
+		if reply.type_ == expected_prop_type {
 			Ok(ReadSelNotifyResult::GotData(reply.value))
 		} else if reply.type_ == self.atoms.INCR {
 			// Note that we call the get_property again because we are
@@ -1105,6 +1153,10 @@ impl Clipboard {
 		self.add_clipboard_exclusions(exclude_from_history, &mut data);
 
 		self.inner.write(data, selection, wait)
+	}
+
+	pub(crate) fn is_sensitive(&self, selection: LinuxClipboardKind) -> Result<bool> {
+		self.inner.is_sensitive(selection)
 	}
 
 	pub(crate) fn get_file_list(&self, selection: LinuxClipboardKind) -> Result<Vec<PathBuf>> {

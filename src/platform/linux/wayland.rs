@@ -6,7 +6,7 @@ use std::{
 
 use wl_clipboard_rs::{
 	copy::{self, Error as CopyError, MimeSource, MimeType, Options, ServeRequests, Source},
-	paste::{self, get_contents, Error as PasteError, Seat},
+	paste::{self, get_contents, get_mime_types, Error as PasteError, Seat},
 	utils::is_primary_selection_supported,
 };
 
@@ -116,6 +116,26 @@ impl Clipboard {
 	pub(crate) fn clear(&mut self, selection: LinuxClipboardKind) -> Result<(), Error> {
 		let selection = selection.try_into()?;
 		copy::clear(selection, copy::Seat::All).map_err(handle_copy_error)
+	}
+
+	pub(crate) fn is_sensitive(&self, selection: LinuxClipboardKind) -> Result<bool, Error> {
+		let mimes = match get_mime_types(selection.try_into()?, Seat::Unspecified) {
+			Ok(mimes) => mimes,
+			Err(PasteError::ClipboardEmpty) | Err(PasteError::NoMimeType) => return Ok(false),
+			Err(err) => return Err(handle_paste_error(err)),
+		};
+		if !mimes.contains(KDE_EXCLUSION_MIME) {
+			return Ok(false);
+		}
+		match handle_clipboard_read(
+			selection,
+			paste::MimeType::Specific(KDE_EXCLUSION_MIME),
+			|bytes| Ok(bytes.is_empty() || bytes == KDE_EXCLUSION_HINT),
+		) {
+			Ok(sensitive) => Ok(sensitive),
+			Err(Error::ContentNotAvailable) => Ok(false),
+			Err(err) => Err(err),
+		}
 	}
 
 	pub(crate) fn get_text(&mut self, selection: LinuxClipboardKind) -> Result<String, Error> {

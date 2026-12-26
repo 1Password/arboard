@@ -162,14 +162,31 @@ impl Clipboard {
 pub(crate) struct Get<'clipboard> {
 	clipboard: &'clipboard mut Clipboard,
 	selection: LinuxClipboardKind,
+	pub(crate) exclude_sensitive: bool,
 }
 
 impl<'clipboard> Get<'clipboard> {
 	pub(crate) fn new(clipboard: &'clipboard mut Clipboard) -> Self {
-		Self { clipboard, selection: LinuxClipboardKind::Clipboard }
+		Self { clipboard, selection: LinuxClipboardKind::Clipboard, exclude_sensitive: false }
+	}
+
+	#[allow(clippy::wrong_self_convention)]
+	pub(crate) fn is_sensitive(self) -> Result<bool, Error> {
+		self.check_sensitive()
+	}
+
+	fn check_sensitive(&self) -> Result<bool, Error> {
+		match &*self.clipboard {
+			Clipboard::X11(clipboard) => clipboard.is_sensitive(self.selection),
+			#[cfg(feature = "wayland-data-control")]
+			Clipboard::WlDataControl(clipboard) => clipboard.is_sensitive(self.selection),
+		}
 	}
 
 	pub(crate) fn text(self) -> Result<String, Error> {
+		if self.exclude_sensitive && self.check_sensitive()? {
+			return Err(Error::ContentNotAvailable);
+		}
 		match self.clipboard {
 			Clipboard::X11(clipboard) => clipboard.get_text(self.selection),
 			#[cfg(feature = "wayland-data-control")]
@@ -179,6 +196,9 @@ impl<'clipboard> Get<'clipboard> {
 
 	#[cfg(feature = "image-data")]
 	pub(crate) fn image(self) -> Result<ImageData<'static>, Error> {
+		if self.exclude_sensitive && self.check_sensitive()? {
+			return Err(Error::ContentNotAvailable);
+		}
 		match self.clipboard {
 			Clipboard::X11(clipboard) => clipboard.get_image(self.selection),
 			#[cfg(feature = "wayland-data-control")]
@@ -187,6 +207,9 @@ impl<'clipboard> Get<'clipboard> {
 	}
 
 	pub(crate) fn html(self) -> Result<String, Error> {
+		if self.exclude_sensitive && self.check_sensitive()? {
+			return Err(Error::ContentNotAvailable);
+		}
 		match self.clipboard {
 			Clipboard::X11(clipboard) => clipboard.get_html(self.selection),
 			#[cfg(feature = "wayland-data-control")]
@@ -195,6 +218,9 @@ impl<'clipboard> Get<'clipboard> {
 	}
 
 	pub(crate) fn file_list(self) -> Result<Vec<PathBuf>, Error> {
+		if self.exclude_sensitive && self.check_sensitive()? {
+			return Err(Error::ContentNotAvailable);
+		}
 		match self.clipboard {
 			Clipboard::X11(clipboard) => clipboard.get_file_list(self.selection),
 			#[cfg(feature = "wayland-data-control")]
