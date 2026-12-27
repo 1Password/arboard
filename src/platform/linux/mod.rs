@@ -1,6 +1,7 @@
 use std::{
 	borrow::Cow,
-	os::unix::ffi::OsStrExt,
+	ffi::OsString,
+	os::unix::ffi::{OsStrExt, OsStringExt},
 	path::{Path, PathBuf},
 	time::Instant,
 };
@@ -56,8 +57,8 @@ fn paths_from_uri_list(uri_list: Vec<u8>) -> Vec<PathBuf> {
 		.split(|char| *char == b'\n')
 		.map(|line| line.strip_suffix(b"\r").unwrap_or(line))
 		.filter_map(|line| line.strip_prefix(b"file://"))
-		.filter_map(|s| percent_decode(s).decode_utf8().ok())
-		.map(|decoded| PathBuf::from(decoded.as_ref()))
+		.map(|s| s.strip_prefix(b"localhost").filter(|path| path.starts_with(b"/")).unwrap_or(s))
+		.map(|s| PathBuf::from(OsString::from_vec(percent_decode(s).collect())))
 		.collect()
 }
 
@@ -470,6 +471,7 @@ impl ClearExtLinux for crate::Clear<'_> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use std::ffi::OsStr;
 
 	#[test]
 	fn test_decoding_uri_list() {
@@ -515,5 +517,20 @@ mod tests {
 			gnome_copied_files_from_uri_list(uri_list),
 			b"copy\nfile:///tmp/bar.log\nfile:///tmp/white%20space.txt"
 		);
+	}
+
+	#[test]
+	fn test_decoding_localhost_uri() {
+		let file_list = b"file://localhost/tmp/bar.log";
+
+		assert_eq!(paths_from_uri_list(file_list.to_vec()), vec![PathBuf::from("/tmp/bar.log")]);
+	}
+
+	#[test]
+	fn test_decoding_non_utf8_path() {
+		let file_list = b"file:///tmp/caf%E9.txt";
+		let path = PathBuf::from(OsStr::from_bytes(b"/tmp/caf\xe9.txt"));
+
+		assert_eq!(paths_from_uri_list(file_list.to_vec()), vec![path]);
 	}
 }
