@@ -361,8 +361,6 @@ impl<'clipboard> Set<'clipboard> {
 	}
 
 	pub(crate) fn file_list(self, file_list: &[impl AsRef<Path>]) -> Result<(), Error> {
-		self.clipboard.clear();
-
 		let uri_list = file_list
 			.iter()
 			.filter_map(|path| {
@@ -378,6 +376,8 @@ impl<'clipboard> Set<'clipboard> {
 		if uri_list.is_empty() {
 			return Err(Error::ConversionFailure);
 		}
+
+		self.clipboard.clear();
 
 		let objects = NSArray::from_retained_slice(&uri_list);
 		let success = unsafe { self.clipboard.pasteboard.writeObjects(&objects) };
@@ -434,5 +434,23 @@ impl SetExtApple for crate::Set<'_> {
 	fn exclude_from_history(mut self) -> Self {
 		self.platform.exclude_from_history = true;
 		self
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn file_list_without_valid_paths_keeps_contents() {
+		// A private pasteboard, so the system clipboard is left alone.
+		let mut clipboard =
+			Clipboard { pasteboard: unsafe { NSPasteboard::pasteboardWithUniqueName() } };
+		Set::new(&mut clipboard).text("keep me".into()).unwrap();
+
+		let result = Set::new(&mut clipboard).file_list(&["/does/not/exist"]);
+
+		assert!(matches!(result, Err(Error::ConversionFailure)));
+		assert_eq!(Get::new(&mut clipboard).text().unwrap(), "keep me");
 	}
 }
