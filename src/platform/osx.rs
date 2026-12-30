@@ -222,7 +222,7 @@ impl<'clipboard> Get<'clipboard> {
 
 	#[cfg(feature = "image-data")]
 	pub(crate) fn image(self) -> Result<ImageData<'static>, Error> {
-		use objc2_app_kit::NSPasteboardTypeTIFF;
+		use objc2_app_kit::{NSPasteboardTypePNG, NSPasteboardTypeTIFF};
 		use std::io::Cursor;
 
 		// XXX: There does not appear to be an alternative for obtaining images without the need for
@@ -235,7 +235,16 @@ impl<'clipboard> Get<'clipboard> {
 			let data = Cursor::new(unsafe { image_data.as_bytes_unchecked() });
 
 			let reader = image::io::Reader::with_format(data, image::ImageFormat::Tiff);
-			reader.decode().map_err(|_| Error::ConversionFailure)
+			reader.decode().or_else(|_| {
+				// The TIFF decoder can't read every kind of image, such as ones with a palette.
+				let png_data =
+					unsafe { self.clipboard.pasteboard.dataForType(NSPasteboardTypePNG) }
+						.ok_or(Error::ConversionFailure)?;
+				// SAFETY: The data is not modified while in use here.
+				let data = unsafe { png_data.as_bytes_unchecked() };
+				image::load_from_memory_with_format(data, image::ImageFormat::Png)
+					.map_err(|_| Error::ConversionFailure)
+			})
 		})?;
 
 		let rgba = image.into_rgba8();
@@ -434,5 +443,29 @@ impl SetExtApple for crate::Set<'_> {
 	fn exclude_from_history(mut self) -> Self {
 		self.platform.exclude_from_history = true;
 		self
+	}
+}
+
+#[cfg(all(test, feature = "image-data"))]
+mod tests {
+	use super::*;
+	use objc2_app_kit::NSPasteboardTypePNG;
+	use objc2_foundation::NSData;
+
+	#[test]
+	fn get_palette_image() {
+		// A 2x1 palette PNG: a red pixel and a green one.
+		const PNG: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x02\x00\x00\x00\x01\x08\x03\x00\x00\x00\xc3\xfc\x8f\xb8\x00\x00\x00\x06\x50\x4c\x54\x45\xff\x00\x00\x00\xff\x00\xd2\x87\xef\x71\x00\x00\x00\x0b\x49\x44\x41\x54\x78\x9c\x63\x60\x60\x04\x00\x00\x04\x00\x02\xbf\x7a\x3f\x4a\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+		// A private pasteboard, so the system clipboard is left alone.
+		let mut clipboard =
+			Clipboard { pasteboard: unsafe { NSPasteboard::pasteboardWithUniqueName() } };
+		clipboard.clear();
+		let data = NSData::with_bytes(PNG);
+		unsafe { clipboard.pasteboard.setData_forType(Some(&data), NSPasteboardTypePNG) };
+
+		let image = Get::new(&mut clipboard).image().unwrap();
+
+		assert_eq!((image.width, image.height), (2, 1));
+		assert_eq!(image.bytes.as_ref(), [255, 0, 0, 255, 0, 255, 0, 255]);
 	}
 }
