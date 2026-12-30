@@ -53,6 +53,9 @@ fn encode_as_png(image: &ImageData) -> Result<Vec<u8>, Error> {
 
 fn paths_from_uri_list(uri_list: Vec<u8>) -> Vec<PathBuf> {
 	uri_list
+		// PCManFM puts the NUL terminator of its string on the clipboard as well.
+		.strip_suffix(b"\0")
+		.unwrap_or(&uri_list)
 		.split(|char| *char == b'\n')
 		.map(|line| line.strip_suffix(b"\r").unwrap_or(line))
 		.filter_map(|line| line.strip_prefix(b"file://"))
@@ -505,6 +508,18 @@ mod tests {
 		let paths = vec![PathBuf::from("/tmp/bar.log"), PathBuf::from("/tmp/white space.txt")];
 
 		assert_eq!(paths_from_uri_list(file_list.to_vec()), paths);
+	}
+
+	#[test]
+	fn test_decoding_file_lists_with_trailing_nul() {
+		// PCManFM ends both formats like this.
+		let paths = vec![PathBuf::from("/tmp/bar.log"), PathBuf::from("/tmp/white space.txt")];
+
+		let uri_list = b"file:///tmp/bar.log\r\nfile:///tmp/white%20space.txt\0";
+		assert_eq!(paths_from_uri_list(uri_list.to_vec()), paths);
+
+		let gnome_files = b"copy\nfile:///tmp/bar.log\nfile:///tmp/white%20space.txt\0";
+		assert_eq!(paths_from_uri_list(gnome_files.to_vec()), paths);
 	}
 
 	#[test]
