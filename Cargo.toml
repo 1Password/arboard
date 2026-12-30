@@ -18,7 +18,7 @@ image-data = [
     "windows-sys",
     "core-graphics",
 ]
-wayland-data-control = ["wl-clipboard-rs"]
+wayland-data-control = ["wl-clipboard-rs", "dep:rustix"]
 
 # For backwards compat
 core-graphics = ["dep:objc2-core-graphics"]
@@ -81,6 +81,7 @@ image = { version = "0.25", optional = true, default-features = false, features 
 log = "0.4"
 x11rb = { version = "0.13" }
 wl-clipboard-rs = { version = "0.9.3", optional = true }
+rustix = { version = "1.0.2", optional = true, features = ["event"] }
 image = { version = "0.25", optional = true, default-features = false, features = [
     "png",
 ] }
