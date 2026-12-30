@@ -1,9 +1,15 @@
 use std::{
 	borrow::Cow,
-	io::Read,
+	io::{ErrorKind, Read},
+	os::fd::AsFd,
 	path::{Path, PathBuf},
+	time::{Duration, Instant},
 };
 
+use rustix::{
+	event::{poll, PollFd, PollFlags, Timespec},
+	io::Errno,
+};
 use wl_clipboard_rs::{
 	copy::{self, Error as CopyError, MimeSource, MimeType, Options, ServeRequests, Source},
 	paste::{self, get_contents, Error as PasteError, Seat},
@@ -23,6 +29,9 @@ use crate::common::ImageData;
 
 #[cfg(feature = "image-data")]
 const MIME_PNG: &str = "image/png";
+
+// The owner may need several seconds before it sends anything, for example to encode a large image.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) struct Clipboard {}
 
@@ -83,6 +92,37 @@ fn handle_paste_error(e: paste::Error) -> Error {
 	}
 }
 
+/// Reads until the owner closes its end of the pipe.
+///
+/// An owner that hangs never does that, so this gives up once nothing has arrived for `timeout`.
+/// Every chunk restarts the timeout, so large contents aren't cut off while data keeps coming.
+fn read_to_end(mut pipe: impl Read + AsFd, timeout: Duration) -> Result<Vec<u8>, Error> {
+	let mut contents = Vec::new();
+	let mut chunk = vec![0; 64 * 1024];
+	let mut deadline = Instant::now() + timeout;
+
+	loop {
+		let remaining = deadline.saturating_duration_since(Instant::now());
+		let remaining = Timespec::try_from(remaining).map_err(into_unknown)?;
+		match poll(&mut [PollFd::new(&pipe, PollFlags::IN)], Some(&remaining)) {
+			Ok(0) => {
+				return Err(Error::unknown("The clipboard owner stopped responding during a read"))
+			}
+			Ok(_) => {}
+			Err(Errno::INTR) => continue,
+			Err(e) => return Err(into_unknown(e)),
+		}
+
+		match pipe.read(&mut chunk) {
+			Ok(0) => return Ok(contents),
+			Ok(length) => contents.extend_from_slice(&chunk[..length]),
+			Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+			Err(e) => return Err(into_unknown(e)),
+		}
+		deadline = Instant::now() + timeout;
+	}
+}
+
 fn handle_clipboard_read<T, F: FnOnce(Vec<u8>) -> Result<T, Error>>(
 	selection: LinuxClipboardKind,
 	mime: paste::MimeType,
@@ -90,11 +130,7 @@ fn handle_clipboard_read<T, F: FnOnce(Vec<u8>) -> Result<T, Error>>(
 ) -> Result<T, Error> {
 	let result = get_contents(selection.try_into()?, Seat::Unspecified, mime);
 	match result {
-		Ok((mut pipe, _)) => {
-			let mut buffer = vec![];
-			pipe.read_to_end(&mut buffer).map_err(into_unknown)?;
-			into_requested_data(buffer)
-		}
+		Ok((pipe, _)) => into_requested_data(read_to_end(pipe, READ_TIMEOUT)?),
 		Err(PasteError::ClipboardEmpty) | Err(PasteError::NoMimeType) => {
 			Err(Error::ContentNotAvailable)
 		}
@@ -274,5 +310,38 @@ impl Clipboard {
 		add_clipboard_exclusions(exclude_from_history, &mut sources);
 
 		opts.copy_multi(sources).map_err(handle_copy_error)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::{io::Write, os::unix::net::UnixStream, thread};
+
+	#[test]
+	fn test_read_keeps_waiting_for_a_slow_owner() {
+		let timeout = Duration::from_secs(2);
+		let (reader, mut owner) = UnixStream::pair().unwrap();
+
+		let owner = thread::spawn(move || {
+			// Takes longer than the timeout in total, but is never silent for that long.
+			for chunk in ["one, ", "two, ", "three"] {
+				thread::sleep(timeout / 2);
+				owner.write_all(chunk.as_bytes()).unwrap();
+			}
+		});
+
+		assert_eq!(read_to_end(reader, timeout).unwrap(), b"one, two, three");
+		owner.join().unwrap();
+	}
+
+	#[test]
+	fn test_read_gives_up_on_a_silent_owner() {
+		let (reader, mut owner) = UnixStream::pair().unwrap();
+		owner.write_all(b"one, ").unwrap();
+
+		// `owner` stays open, as it does in a process that hangs.
+		let result = read_to_end(reader, Duration::from_millis(100));
+		assert!(matches!(result, Err(Error::Unknown { .. })), "{result:?}");
 	}
 }

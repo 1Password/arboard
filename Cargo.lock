@@ -32,6 +32,7 @@ dependencies = [
  "objc2-foundation",
  "parking_lot",
  "percent-encoding",
+ "rustix",
  "windows-sys",
  "wl-clipboard-rs",
  "x11rb",
