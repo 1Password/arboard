@@ -74,6 +74,7 @@ objc2-core-graphics = { version = "0.3.0", default-features = false, optional = 
     "CGDataProvider",
 ] }
 image = { version = "0.25", optional = true, default-features = false, features = [
+    "png",
     "tiff",
 ] }
 
